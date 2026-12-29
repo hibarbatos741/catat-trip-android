@@ -2,28 +2,35 @@ package com.catattrip.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
-import android.webkit.GeolocationPermissions
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
 import java.io.File
@@ -32,23 +39,43 @@ import java.io.FileOutputStream
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
-    private var pendingGeoOrigin: String? = null
-    private var pendingGeoCallback: GeolocationPermissions.Callback? = null
+    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraUri: Uri? = null
 
-    private val locationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val granted = (permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
-            (permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
-        pendingGeoCallback?.invoke(pendingGeoOrigin, granted, false)
-        pendingGeoOrigin = null
-        pendingGeoCallback = null
-        if (!granted) {
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = fileUploadCallback
+        fileUploadCallback = null
+        if (callback == null) return@registerForActivityResult
+
+        if (result.resultCode == Activity.RESULT_OK) {
+            val dataUri = result.data?.data
+            if (dataUri != null) {
+                callback.onReceiveValue(arrayOf(dataUri))
+            } else if (pendingCameraUri != null) {
+                callback.onReceiveValue(arrayOf(pendingCameraUri!!))
+            } else {
+                callback.onReceiveValue(null)
+            }
+        } else {
+            callback.onReceiveValue(null)
+        }
+        pendingCameraUri = null
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchDirectCamera()
+        } else {
             Toast.makeText(
                 this,
-                "Izin lokasi ditolak. Aktifkan izin lokasi di Pengaturan HP agar GPS bisa dipakai.",
-                Toast.LENGTH_LONG
+                "Izin kamera ditolak, membuka Galeri sebagai gantinya.",
+                Toast.LENGTH_SHORT
             ).show()
+            launchDirectGallery()
         }
     }
 
@@ -56,8 +83,37 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        webView = WebView(this)
-        setContentView(webView)
+        // Root container berwarna teal agar area status bar di Android 15+ menyatu rapi dengan header
+        val rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0F766E"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        rootContainer.addView(webView)
+        setContentView(rootContainer)
+
+        // Atur ikon status bar tetap putih terang agar kontras di atas warna teal
+        val insetsController = WindowInsetsControllerCompat(window, window.decorView)
+        insetsController.isAppearanceLightStatusBars = false
+        insetsController.isAppearanceLightNavigationBars = true
+
+        // Pastikan WebView tidak tertutup status bar (jam/notifikasi), navigation bar, atau keyboard
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -67,9 +123,8 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            setGeolocationEnabled(true)
             allowFileAccess = false
-            allowContentAccess = false
+            allowContentAccess = true
             cacheMode = WebSettings.LOAD_DEFAULT
             builtInZoomControls = false
             displayZoomControls = false
@@ -87,22 +142,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onGeolocationPermissionsShowPrompt(
-                origin: String,
-                callback: GeolocationPermissions.Callback
-            ) {
-                if (hasLocationPermission()) {
-                    callback.invoke(origin, true, false)
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                fileUploadCallback?.onReceiveValue(null)
+                fileUploadCallback = filePathCallback
+
+                val wantsCamera = fileChooserParams?.isCaptureEnabled == true
+                if (wantsCamera) {
+                    val hasCameraPerm = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+
+                    if (hasCameraPerm) {
+                        launchDirectCamera()
+                    } else {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
                 } else {
-                    pendingGeoOrigin = origin
-                    pendingGeoCallback = callback
-                    locationPermissionLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )
-                    )
+                    launchDirectGallery()
                 }
+                return true
             }
         }
 
@@ -116,18 +179,46 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Dimuat lewat origin HTTPS lokal (100% offline, mendukung GPS & localStorage permanen)
+        // Dimuat lewat origin HTTPS lokal (100% offline, localStorage permanen)
         webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
     }
 
-    private fun hasLocationPermission(): Boolean {
-        val fine = ContextCompat.checkSelfPermission(
-            this, Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(
-            this, Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        return fine || coarse
+    private fun launchDirectCamera() {
+        try {
+            val photoDir = File(cacheDir, "photos").apply { mkdirs() }
+            val photoFile = File(photoDir, "bukti_${System.currentTimeMillis()}.jpg")
+            val photoUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                photoFile
+            )
+            pendingCameraUri = photoUri
+            val cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            fileChooserLauncher.launch(cameraIntent)
+        } catch (e: Exception) {
+            pendingCameraUri = null
+            Toast.makeText(this, "Kamera tidak tersedia, membuka Galeri...", Toast.LENGTH_SHORT).show()
+            launchDirectGallery()
+        }
+    }
+
+    private fun launchDirectGallery() {
+        pendingCameraUri = null
+        val galleryIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        try {
+            fileChooserLauncher.launch(Intent.createChooser(galleryIntent, "Pilih Foto Bukti dari Galeri"))
+        } catch (e: Exception) {
+            fileUploadCallback?.onReceiveValue(null)
+            fileUploadCallback = null
+            Toast.makeText(this, "Tidak dapat membuka galeri", Toast.LENGTH_SHORT).show()
+        }
     }
 
     inner class AndroidBridge {
@@ -141,7 +232,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     Toast.makeText(
                         this@MainActivity,
-                        "Tersimpan di Downloads: $filename",
+                        "Tersimpan di Downloads/CatatTrip: $filename",
                         Toast.LENGTH_LONG
                     ).show()
                     openShareChooser(savedUri ?: shareUri, filename, mimeType)
