@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Opsional: hanya digunakan saat user menekan tombol "Update Kurs Tgl Ini" (tidak mengirim data pribadi) -->
+    <!-- Opsional: hanya dipakai saat user menekan tombol "Update Kurs" atau "GPS" (tanpa mengirim data pribadi) -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Izin GPS opsional untuk mendeteksi nama lokasi transaksi -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <!-- Kamera opsional untuk memfoto struk/bukti bayar -->
     <uses-permission android:name="android.permission.CAMERA" />

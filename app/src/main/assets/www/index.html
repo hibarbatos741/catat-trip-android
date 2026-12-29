@@ -1510,9 +1510,15 @@
             <div class="form-group">
               <div class="form-label-row">
                 <label class="form-label" for="locationInput">Lokasi Pengeluaran</label>
-                <span class="label-hint">Ketik kota / tempat</span>
+                <span class="label-hint">Ketik manual atau klik GPS</span>
               </div>
-              <input type="text" id="locationInput" class="input" placeholder="Contoh: Shinjuku, Bandara Changi, Hotel..." required>
+              <div class="input-with-btn">
+                <input type="text" id="locationInput" class="input" placeholder="Contoh: Shinjuku, Bandara Changi, Hotel..." required>
+                <button type="button" class="small-action-btn" id="gpsBtn" title="Deteksi nama lokasi otomatis">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                  <span id="gpsBtnText">GPS</span>
+                </button>
+              </div>
               <div class="chip-wrap" id="recentLocationsWrap" style="margin-top:8px;"></div>
             </div>
 
@@ -3425,6 +3431,89 @@
         setDateTimeNow();
         if (!editingExpenseId && currencySelect.value !== 'IDR') updateFxVisibility(true);
         showToast('Waktu diperbarui ke sekarang');
+      });
+
+      async function reverseGeocodeToPlaceName(lat, lon) {
+        // Hanya mengirim koordinat (lat, lon) ke layanan peta publik tanpa data pribadi
+        try {
+          const bdcUrl = 'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' +
+            encodeURIComponent(lat) + '&longitude=' + encodeURIComponent(lon) + '&localityLanguage=id';
+          const resp = await fetch(bdcUrl);
+          if (resp.ok) {
+            const d = await resp.json();
+            const parts = [];
+            if (d.locality) parts.push(d.locality);
+            if (d.city && d.city !== d.locality) parts.push(d.city);
+            else if (d.principalSubdivision && d.principalSubdivision !== d.locality) parts.push(d.principalSubdivision);
+            if (parts.length === 0 && d.countryName) parts.push(d.countryName);
+            if (parts.length > 0) return parts.join(', ');
+          }
+        } catch (e) {
+          // Lanjut ke fallback
+        }
+        try {
+          const nomUrl = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=' +
+            encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lon) + '&accept-language=id';
+          const nomResp = await fetch(nomUrl);
+          if (nomResp.ok) {
+            const nd = await nomResp.json();
+            const addr = nd && nd.address ? nd.address : {};
+            const area = addr.suburb || addr.neighbourhood || addr.quarter || addr.village || addr.town || addr.road || '';
+            const city = addr.city || addr.county || addr.state || '';
+            const combined = [area, city].filter(Boolean);
+            if (combined.length > 0) return combined.join(', ');
+            if (nd && nd.display_name) return nd.display_name.split(',').slice(0, 2).join(',').trim();
+          }
+        } catch (e2) {
+          // Offline fallback
+        }
+        return '';
+      }
+
+      const gpsBtn = document.getElementById('gpsBtn');
+      const gpsBtnText = document.getElementById('gpsBtnText');
+      gpsBtn.addEventListener('click', function () {
+        if (!navigator.geolocation) {
+          showToast('Perangkat tidak mendukung GPS, silakan ketik manual');
+          return;
+        }
+        gpsBtn.disabled = true;
+        gpsBtnText.textContent = '...';
+        showToast('Mendeteksi lokasi...');
+        navigator.geolocation.getCurrentPosition(
+          async function (pos) {
+            const lat = pos.coords.latitude.toFixed(5);
+            const lon = pos.coords.longitude.toFixed(5);
+            try {
+              const placeName = await reverseGeocodeToPlaceName(lat, lon);
+              if (placeName) {
+                locationInput.value = placeName;
+                showToast('Lokasi terdeteksi: ' + placeName);
+              } else {
+                locationInput.value = 'GPS (' + lat + ', ' + lon + ')';
+                showToast('Sedang offline: koordinat diisi, bisa ubah nama tempat manual');
+              }
+            } catch (err) {
+              locationInput.value = 'GPS (' + lat + ', ' + lon + ')';
+              showToast('Koordinat diisi, silakan ubah ke nama tempat manual');
+            } finally {
+              gpsBtn.disabled = false;
+              gpsBtnText.textContent = 'GPS';
+            }
+          },
+          function (err) {
+            gpsBtn.disabled = false;
+            gpsBtnText.textContent = 'GPS';
+            if (err && err.code === 1) {
+              showToast('Izin lokasi ditolak. Aktifkan izin lokasi di Pengaturan HP.');
+            } else if (err && err.code === 3) {
+              showToast('Sinyal GPS lambat. Coba lagi atau ketik lokasi manual.');
+            } else {
+              showToast('Gagal mendeteksi GPS, pastikan Lokasi HP aktif.');
+            }
+          },
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+        );
       });
 
       recentLocationsWrap.addEventListener('click', function (e) {
